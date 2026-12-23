@@ -76,7 +76,6 @@ static void flush_file_cache() {
 // spec palette
 static const COLORREF C_WINDOW = RGB(0x0D, 0x0F, 0x13);
 static const COLORREF C_SURFACE = RGB(0x13, 0x16, 0x1C);
-static const COLORREF C_WELL    = RGB(0x09, 0x0B, 0x0E);
 static const COLORREF C_BORDER  = RGB(0x1E, 0x23, 0x2C);
 static const COLORREF C_BORDER2 = RGB(0x2B, 0x32, 0x3F);
 static const COLORREF C_TEXT    = RGB(0xF1, 0xF5, 0xF9);
@@ -85,41 +84,26 @@ static const COLORREF C_FAINT   = RGB(0x52, 0x5B, 0x6B);
 static const COLORREF C_CYAN    = RGB(0x38, 0xBD, 0xF8);
 static const COLORREF C_BLUE    = RGB(0x25, 0x63, 0xEB);
 static const COLORREF C_GREEN   = RGB(0x22, 0xC5, 0x5E);
-static const COLORREF C_AMBER   = RGB(0xF5, 0x9E, 0x0B);
 static const COLORREF C_RED     = RGB(0xB9, 0x1C, 0x1C);
 static const COLORREF C_INK     = RGB(0x06, 0x12, 0x1C);
 
-enum { HIT_NONE = 0, HIT_OPT, HIT_MIN, HIT_MAX, HIT_CLOSE, HIT_CLEAR };
+enum { HIT_NONE = 0, HIT_OPT, HIT_MIN, HIT_MAX, HIT_CLOSE };
 
 static const int TITLE_H = 38;
-static const int MARGIN  = 20;
-static const int AY      = 334;   // activity header row top
-static const int FOOT_H  = 30;
+static const int MARGIN  = 22;
 static const int BTN_W   = 46;
+static const int FOOT_H  = 44;
 
 static HWND  g_hwnd = NULL;
-static HFONT g_fTitle, g_fH1, g_fHero, g_fUnit, g_fLabel, g_fSmall,
-             g_fStat, g_fHint, g_fSection, g_fBtn, g_fMono, g_fChip, g_fTiny;
+static HFONT g_fTitle, g_fHero, g_fUnit, g_fLabel, g_fSmall, g_fHint, g_fBtn;
 
 static int    g_pct = 0;
 static double g_usedGb = 0, g_totalGb = 0, g_freeGb = 0;
 static double g_activeGb = 0, g_standbyGb = 0;
 static bool   g_busy = false;
-static int    g_procCount = 0, g_trimmed = 0;
-static double g_freed = 0;
-static bool   g_ranOnce = false;
 static bool   g_tracking = false;
 static int    g_hover = HIT_NONE, g_press = HIT_NONE;
 static wchar_t g_status[96] = L"Ready";
-
-struct LogRow {
-    wchar_t time[12];
-    wchar_t msg[96];
-    wchar_t tag[24];
-    COLORREF tagCol;
-};
-static LogRow g_log[64];
-static int g_logCount = 0;
 
 // ---------- drawing helpers ----------
 static COLORREF mix(COLORREF a, COLORREF b, double t) {
@@ -209,22 +193,6 @@ static void logo(HDC dc, int x, int y, int s) {
 }
 
 // ---------- state helpers ----------
-static void push_log(const wchar_t* msg, const wchar_t* tag, COLORREF tagCol) {
-    SYSTEMTIME st;
-    GetLocalTime(&st);
-    if (g_logCount >= 64) {
-        for (int i = 1; i < 64; i++) g_log[i - 1] = g_log[i];
-        g_logCount = 63;
-    }
-    LogRow& r = g_log[g_logCount++];
-    swprintf(r.time, 12, L"%02u:%02u:%02u", st.wHour, st.wMinute, st.wSecond);
-    wcsncpy(r.msg, msg, 95);
-    r.msg[95] = 0;
-    if (tag) { wcsncpy(r.tag, tag, 23); r.tag[23] = 0; }
-    else r.tag[0] = 0;
-    r.tagCol = tagCol;
-}
-
 typedef NTSTATUS(NTAPI* pNtQuerySystemInformation)(ULONG, PVOID, ULONG, PULONG);
 
 static double query_standby_gb() {
@@ -276,18 +244,6 @@ static RECT opt_rect(int W) {
     return r;
 }
 
-static RECT clear_rect(int W) {
-    int L, R; cols(W, L, R);
-    RECT r{ R - 48, AY + 1, R, AY + 21 };
-    return r;
-}
-
-static RECT auto_rect(int W) {
-    int L, R; cols(W, L, R);
-    RECT r{ R - 48 - 6 - 96, AY + 1, R - 48 - 6, AY + 21 };
-    return r;
-}
-
 static int hit_ui(HWND h, POINT p) {
     RECT c; GetClientRect(h, &c);
     int W = c.right;
@@ -299,14 +255,12 @@ static int hit_ui(HWND h, POINT p) {
     }
     RECT br = opt_rect(W);
     if (PtInRect(&br, p)) return HIT_OPT;
-    RECT cr = clear_rect(W);
-    if (PtInRect(&cr, p)) return HIT_CLEAR;
     return HIT_NONE;
 }
 
 static void paint_titlebar(HDC dc, int W) {
     logo(dc, 12, (TITLE_H - 16) / 2, 16);
-    put(dc, L"MemDuct 2.1", 36, 0, 220, TITLE_H, g_fTitle, C_DIM,
+    put(dc, L"MemDuct 2.2", 36, 0, 220, TITLE_H, g_fTitle, C_DIM,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     const wchar_t* glyph[3] = { L"min", L"max", L"close" };
@@ -350,16 +304,6 @@ static void paint_titlebar(HDC dc, int W) {
     (void)glyph;
 }
 
-static void paint_chip(HDC dc, int right, int y, int h, const wchar_t* text, COLORREF col) {
-    int tw = text_w(dc, g_fChip, text);
-    int w = 10 + 6 + 6 + tw + 10;
-    RECT r{ right - w, y, right, y + h };
-    panel(dc, r, h / 2, mix(C_WINDOW, col, 0.13), mix(C_WINDOW, col, 0.32));
-    dot(dc, r.left + 13, y + h / 2, 3, col);
-    put(dc, text, r.left + 22, y, tw + 4, h, g_fChip, col,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-}
-
 static void paint(HWND h) {
     PAINTSTRUCT ps;
     HDC dc0 = BeginPaint(h, &ps);
@@ -382,22 +326,18 @@ static void paint(HWND h) {
 
     // ---- header ----
     int hy = TITLE_H + 10;
-    put(dc, L"MemDuct", L, hy, 200, 26, g_fH1, C_TEXT,
+    put(dc, L"MemDuct", L, hy, 200, 26, g_fTitle, C_TEXT,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    int nw = text_w(dc, g_fH1, L"MemDuct");
+    int nw = text_w(dc, g_fTitle, L"MemDuct");
     put(dc, L"2.1", L + nw + 7, hy, 40, 26, g_fSmall, C_FAINT,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-    if (g_pct >= 80)      paint_chip(dc, R, hy + 2, 22, L"HIGH PRESSURE", C_AMBER);
-    else if (g_pct >= 60) paint_chip(dc, R, hy + 2, 22, L"ELEVATED", C_CYAN);
-    else                  paint_chip(dc, R, hy + 2, 22, L"NORMAL", C_GREEN);
     hline(dc, 0, W, TITLE_H + 46, C_BORDER);
 
     // ---- hero ----
     int hy2 = 104;
     put(dc, L"MEMORY IN USE", L, hy2, 240, 14, g_fLabel, C_FAINT,
         DT_LEFT | DT_SINGLELINE);
-    swprintf(b, 160, L"%.2f", g_usedGb);
+    swprintf(b, 160, L"%.2f", g_activeGb);
     put(dc, b, L - 1, hy2 + 14, 260, 48, g_fHero, C_TEXT,
         DT_LEFT | DT_SINGLELINE);
     int hw = text_w(dc, g_fHero, b);
@@ -482,87 +422,6 @@ static void paint(HWND h) {
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     }
 
-    // ---- stat grid ----
-    {
-        const int sy = 252, sh = 64, gap = 8;
-        int cw = (R - L - 2 * gap) / 3;
-        const wchar_t* labs[3] = { L"PROCESSES", L"TRIMMED", L"RECLAIMED" };
-        wchar_t vals[3][32];
-        const wchar_t* hints[3] = { L"system total", L"working sets", L"this pass" };
-        if (g_ranOnce) {
-            swprintf(vals[0], 32, L"%d", g_procCount);
-            swprintf(vals[1], 32, L"%d", g_trimmed);
-            if (g_freed > 0.001) swprintf(vals[2], 32, L"%.2f GB", g_freed);
-            else wcsncpy(vals[2], L"0.00 GB", 31);
-        } else {
-            wcscpy(vals[0], L"\x2014");
-            wcscpy(vals[1], L"\x2014");
-            wcscpy(vals[2], L"\x2014");
-        }
-        for (int i = 0; i < 3; i++) {
-            RECT cell{ L + i * (cw + gap), sy, L + i * (cw + gap) + cw, sy + sh };
-            panel(dc, cell, 8, C_SURFACE, C_BORDER);
-            put(dc, labs[i], cell.left + 12, sy + 9, cw - 24, 12, g_fLabel, C_FAINT,
-                DT_LEFT | DT_SINGLELINE);
-            COLORREF vc = (i == 2 && g_ranOnce && g_freed > 0.001) ? C_CYAN : C_TEXT;
-            if (!g_ranOnce) vc = C_FAINT;
-            put(dc, vals[i], cell.left + 12, sy + 22, cw - 24, 22, g_fStat, vc,
-                DT_LEFT | DT_SINGLELINE);
-            put(dc, hints[i], cell.left + 12, sy + 45, cw - 24, 13, g_fHint, C_DIM,
-                DT_LEFT | DT_SINGLELINE);
-        }
-    }
-
-    // ---- activity header ----
-    put(dc, L"Activity Log", L, AY, 200, 22, g_fSection, C_TEXT,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    {
-        RECT ar = auto_rect(W);
-        panel(dc, ar, 10, C_SURFACE, C_BORDER);
-        put(dc, L"Auto-trim: Off", ar.left, ar.top, ar.right - ar.left, ar.bottom - ar.top,
-            g_fHint, C_DIM, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        RECT cr2 = clear_rect(W);
-        bool chot = g_hover == HIT_CLEAR;
-        bool cdown = g_press == HIT_CLEAR;
-        COLORREF cf = cdown ? RGB(0x11, 0x15, 0x1B) : RGB(0x19, 0x1E, 0x27);
-        panel(dc, cr2, 10, cf, chot ? C_BORDER2 : C_BORDER);
-        put(dc, L"Clear", cr2.left, cr2.top, cr2.right - cr2.left, cr2.bottom - cr2.top,
-            g_fHint, chot ? C_TEXT : C_DIM, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    }
-
-    // ---- log well ----
-    {
-        int wy = AY + 27;
-        int fy = H - FOOT_H;
-        int wh = fy - 12 - wy;
-        if (wh < 40) wh = 40;
-        RECT wr{ L, wy, R, wy + wh };
-        panel(dc, wr, 8, C_WELL, C_BORDER);
-        int rowH = 25;
-        int visible = (wh - 18) / rowH;
-        if (visible < 1) visible = 1;
-        int first = g_logCount > visible ? g_logCount - visible : 0;
-        int count = g_logCount - first;
-        if (count == 0) {
-            put(dc, L"No activity recorded", wr.left + 12, wy, wr.right - wr.left - 24, wh,
-                g_fMono, C_FAINT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        }
-        for (int i = 0; i < count; i++) {
-            LogRow& lr = g_log[first + i];
-            int ry = wy + 9 + i * rowH;
-            put(dc, lr.time, wr.left + 12, ry, 62, rowH, g_fMono, C_FAINT,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            int tagW = lr.tag[0] ? 86 : 0;
-            bool lastRow = (first + i == g_logCount - 1);
-            put(dc, lr.msg, wr.left + 78, ry, wr.right - wr.left - 78 - 12 - tagW, rowH,
-                g_fMono, lastRow ? C_TEXT : C_DIM,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-            if (lr.tag[0])
-                put(dc, lr.tag, wr.right - 12 - 84, ry, 84, rowH, g_fMono, lr.tagCol,
-                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-        }
-    }
-
     // ---- footer ----
     {
         int fy = H - FOOT_H;
@@ -616,11 +475,8 @@ static DWORD WINAPI optimize_thread(LPVOID) {
     double freed = before - g_usedGb;
     if (freed < 0) freed = 0;
 
-    g_procCount = total;
-    g_trimmed   = trimmed;
-    g_freed     = freed;
-    g_ranOnce   = true;
-    PostMessageW(g_hwnd, WM_OPT_DONE, 0, 0);
+    PostMessageW(g_hwnd, WM_OPT_DONE, (WPARAM)(int)(freed * 100.0 + 0.5), 0);
+    (void)trimmed; (void)total;
     return 0;
 }
 
@@ -637,22 +493,15 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         g_hwnd = h;
         const wchar_t* UI = L"Segoe UI Variable Text";
         const wchar_t* DP = L"Segoe UI Variable Display";
-        g_fTitle   = mkfont(UI, 13, FW_SEMIBOLD);
-        g_fH1      = mkfont(DP, 18, FW_SEMIBOLD);
+        g_fTitle   = mkfont(DP, 18, FW_SEMIBOLD);
         g_fHero    = mkfont(DP, 40, FW_SEMIBOLD);
         g_fUnit    = mkfont(UI, 15, FW_SEMIBOLD);
         g_fLabel   = mkfont(UI, 10, FW_SEMIBOLD);
         g_fSmall   = mkfont(UI, 12, FW_NORMAL);
-        g_fStat    = mkfont(DP, 18, FW_SEMIBOLD);
         g_fHint    = mkfont(UI, 11, FW_NORMAL);
-        g_fSection = mkfont(UI, 13, FW_SEMIBOLD);
         g_fBtn     = mkfont(UI, 12, FW_SEMIBOLD);
-        g_fChip    = mkfont(UI, 10, FW_SEMIBOLD);
-        g_fTiny    = mkfont(UI, 10, FW_NORMAL);
-        g_fMono    = mkfont(L"Cascadia Mono", 12, FW_NORMAL, true);
 
         tick();
-        push_log(L"Memory telemetry online", L"INIT", C_FAINT);
         SetTimer(h, 1, 1000, NULL);
         return 0;
     }
@@ -676,7 +525,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_GETMINMAXINFO: {
         auto* mmi = (MINMAXINFO*)lp;
         mmi->ptMinTrackSize.x = 464;
-        mmi->ptMinTrackSize.y = 560;
+        mmi->ptMinTrackSize.y = 310;
         return 0;
     }
 
@@ -727,7 +576,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             g_hover = id;
             InvalidateRect(h, NULL, FALSE);
         }
-        SetCursor(LoadCursor(NULL, (id == HIT_OPT || id == HIT_CLEAR) ? IDC_HAND : IDC_ARROW));
+        SetCursor(LoadCursor(NULL, id == HIT_OPT ? IDC_HAND : IDC_ARROW));
         return 0;
     }
 
@@ -743,10 +592,6 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             g_press = HIT_OPT;
             SetCapture(h);
             InvalidateRect(h, NULL, FALSE);
-        } else if (id == HIT_CLEAR) {
-            g_press = HIT_CLEAR;
-            SetCapture(h);
-            InvalidateRect(h, NULL, FALSE);
         }
         return 0;
     }
@@ -760,10 +605,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (was == HIT_OPT && id == HIT_OPT && !g_busy) {
             g_busy = true;
             wcscpy(g_status, L"Optimizing memory\x2026");
-            push_log(L"Scanning process memory", L"", C_DIM);
             CreateThread(NULL, 0, optimize_thread, NULL, 0, NULL);
-        } else if (was == HIT_CLEAR && id == HIT_CLEAR) {
-            g_logCount = 0;
         } else if (was == HIT_NONE && id >= HIT_MIN) {
             if (id == HIT_MIN) ShowWindow(h, SW_MINIMIZE);
             else if (id == HIT_MAX) ShowWindow(h, IsZoomed(h) ? SW_RESTORE : SW_MAXIMIZE);
@@ -783,11 +625,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_OPT_DONE: {
         g_busy = false;
         g_hover = HIT_NONE;
-        wchar_t line[96], tag[24];
-        swprintf(line, 96, L"Trimmed %d of %d processes", g_trimmed, g_procCount);
-        swprintf(tag, 24, L"-%.2f GB", g_freed);
-        push_log(line, tag, g_freed > 0.001 ? C_CYAN : C_FAINT);
-        swprintf(g_status, 96, L"Reclaimed %.2f GB", g_freed);
+        swprintf(g_status, 96, L"Reclaimed %.2f GB", (double)wp / 100.0);
         InvalidateRect(h, NULL, FALSE);
         return 0;
     }
@@ -817,12 +655,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int) {
     wc.lpszClassName = cls.c_str();
     RegisterClassExW(&wc);
 
-    const int CW = 464, CH = 570;
+    const int CW = 464, CH = 310;
     DWORD style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU;
     int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     int sx = (sw - CW) / 2, sy = (sh - CH) / 2;
 
-    g_hwnd = CreateWindowExW(WS_EX_APPWINDOW, cls.c_str(), L"MemDuct 2.1", style,
+    g_hwnd = CreateWindowExW(WS_EX_APPWINDOW, cls.c_str(), L"MemDuct 2.2", style,
                 sx, sy, CW, CH, NULL, NULL, inst, NULL);
 
     ShowWindow(g_hwnd, show);
